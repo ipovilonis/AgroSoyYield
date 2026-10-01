@@ -1,0 +1,12 @@
+services:
+  agrosoy:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - agrosoy-data:/data
+    environment:
+      OPEN_METEO_API_KEY: ${OPEN_METEO_API_KEY:-}
+    restart: unless-stopped
+volumes:
+  agrosoy-data:

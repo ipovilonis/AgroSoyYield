@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Tu lote de soja, su historia y una estimación de rendimiento que evoluciona con la campaña.">
+  <title>AgroSoyYield · Mi campaña</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/vendor/leaflet.css">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script defer src="/static/vendor/leaflet.js"></script>
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <header><a class="brand" href="/"><span class="brand-icon">⌁</span> AgroSoy<span>Yield</span></a><div class="header-right"><span class="country">ARGENTINA</span><span class="pill">● Seguimiento de soja</span></div></header>
+  <main>
+    <div class="page-heading"><div><p class="eyebrow">DEL LOTE A LA COSECHA</p><h1>Tu próxima campaña,<br><span>con más perspectiva.</span></h1></div><p class="intro">Delimitá tu lote, sumá su historia y seguí cómo cambia su rendimiento estimado durante el cultivo.</p></div>
+    <div class="workspace-bar"><nav aria-label="Lotes"><button id="new-field" class="tab active">＋ Nuevo lote</button><select id="field-select" aria-label="Elegir un lote guardado"><option value="">Mis lotes guardados</option></select></nav><span class="quiet">Actualización cada 7 días · servidor activo</span></div>
+    <div id="notice" role="status" aria-live="polite" hidden></div>
+    <section class="workspace">
+      <div class="map-panel">
+        <div class="panel-heading"><div><span class="step">01</span><h2>Ubicá tu lote</h2></div><span id="map-status" class="small-tag">Sin delimitar</span></div>
+        <div class="location-controls"><label>Latitud<input id="latitude" type="number" step="any" value="-33.04"></label><label>Longitud<input id="longitude" type="number" step="any" value="-61.42"></label><button id="go-location" class="secondary">Ir al lugar ↗</button></div>
+        <div id="map" aria-label="Mapa para delimitar el alambrado del lote"></div>
+        <div class="map-tools"><button id="draw" class="primary">⌖ Dibujar alambrado</button><button id="finish" class="secondary" disabled>Cerrar polígono</button><button id="undo" class="text-button" disabled>Deshacer punto</button><button id="clear" class="text-button">Limpiar</button><label class="import-button">Importar GeoJSON<input id="geojson" type="file" accept=".geojson,.json" hidden></label></div>
+        <p id="map-instruction" class="map-instruction">Acercá el mapa y marcá las esquinas sobre el alambrado. La franja interior de 20 m se excluye automáticamente.</p>
+        <div class="area-grid"><div><span>Superficie total</span><strong id="total-area">— <small>ha</small></strong></div><div><span><i class="dot green"></i> Área de evaluación</span><strong id="usable-area">— <small>ha</small></strong></div><div><span><i class="dot orange"></i> Borde excluido</span><strong id="excluded-area">20 <small>metros</small></strong></div></div>
+        <p class="map-note">La precisión del dibujo depende del mapa y de las coordenadas. Podés importar un relevamiento GeoJSON. Verificá que el lote esté en territorio argentino.</p>
+      </div>
+      <aside class="input-panel">
+        <div class="panel-heading"><div><span class="step">02</span><h2>Contanos del cultivo</h2></div><span class="small-tag">Soja</span></div>
+        <form id="field-form">
+          <label>Nombre del lote<input id="name" required maxlength="80" placeholder="Ej. La Esperanza · Lote 4"></label>
+          <div class="form-row"><label>Fecha de siembra<input id="sowing" type="date" required></label><label>Ciclo estimado (días)<input id="cycle" type="number" min="100" max="200" value="150" required></label></div>
+          <label>Rendimiento de referencia (t/ha)<input id="baseline" type="number" min="0.1" max="10" step="0.1" value="3.0" required><small>Se usa si todavía no cargaste cosechas de soja.</small></label>
+          <details><summary>Agua disponible en el suelo</summary><div class="form-row advanced"><label>Capacidad útil (mm)<input id="capacity" type="number" min="50" max="300" value="150" required></label><label>Agua a la siembra (%)<input id="water" type="number" min="0" max="100" value="60" required></label></div><p class="help">Valores iniciales supuestos. Ajustalos con un análisis de suelo; influyen en el cálculo.</p></details>
+          <div class="history-heading"><h3>Historia del lote</h3><button type="button" id="add-history" class="text-button">＋ Agregar cultivo</button></div>
+          <p class="help">Ingresá siembra, cosecha y rendimiento. Las cosechas de soja ajustan la referencia; los otros cultivos quedan registrados.</p>
+          <div id="history-rows"></div>
+          <div class="privacy-note">Los lotes se guardan en este servidor. Para consultar el clima se envía el centro del lote a Open-Meteo; el mapa carga imágenes de Esri u OpenStreetMap.</div>
+          <button id="save" class="primary full" type="submit">Guardar lote y estimar <span>↗</span></button>
+        </form>
+        <div id="saved-info" hidden></div>
+      </aside>
+    </section>
+    <section id="results" class="results" hidden aria-labelledby="results-title">
+      <div class="results-heading"><div><p class="eyebrow" id="campaign-label">MI CAMPAÑA</p><h2 id="results-title">Una estimación que evoluciona.</h2></div><div><a id="export" class="text-button" download="lote-agrosoy.json">Exportar datos ↓</a><button id="refresh" class="secondary">↻ Actualizar ahora</button></div></div>
+      <div id="empty-result" class="empty-result">Lote guardado. Consultando datos meteorológicos para la primera estimación…</div>
+      <div id="prediction-content" hidden>
+        <div class="metrics"><article class="yield-card"><span>Rendimiento promedio estimado</span><div><strong id="yield">—</strong><span>t/ha</span></div><p id="yield-range"></p><small>Área interior · modelo experimental</small></article><article><span>Producción del área evaluada</span><strong id="production">—</strong><p id="production-area"></p></article><article><span>Precipitación desde la siembra</span><strong id="rain">—</strong><p>Clima modelado; no es un pluviómetro del lote</p></article><article><span>Avance del ciclo estimado</span><strong id="progress">—</strong><p id="stage"></p><div class="progress-track"><div id="progress-bar"></div></div></article></div>
+        <div class="evolution"><div><h3>Evolución del rendimiento</h3><p class="help">Cada punto conserva una estimación. El rango no representa una probabilidad estadística.</p></div><div id="chart" aria-label="Gráfico de evolución"></div><div class="table-wrap"><table><thead><tr><th>Actualización</th><th>Estimación</th><th>Rango de escenarios</th><th>Etapa aproximada</th></tr></thead><tbody id="snapshot-rows"></tbody></table></div></div>
+        <div class="source-row"><span id="updated"></span><span id="next-update"></span></div>
+        <details class="method"><summary>Cómo interpretar esta estimación</summary><p id="model-warning"></p><p id="model-details"></p><p>Balance hídrico diario simplificado, cinco campañas climáticas análogas y pronóstico de hasta 14 días. La duración y las etapas son aproximaciones por calendario. No modela cultivar, grupo de madurez, riego, plagas, nutrición, granizo, heladas ni anegamiento. La fecha estimada de fin de ciclo no confirma madurez de cosecha.</p><p>No debe usarse como única base para decisiones de manejo o comerciales. Requiere calibración y evaluación con cosechas independientes.</p><p>Fuente: <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a>, datos bajo CC BY 4.0. El uso comercial del servicio requiere el plan correspondiente.</p></details>
+      </div>
+    </section>
+    <section id="welcome" class="welcome"><span class="leaf-symbol">↗</span><div><h3>Cada campaña suma información.</h3><p>Tu primera estimación aparece al guardar el lote. Con cada semana de clima disponible, la proyección se recalcula y queda registrada.</p></div><span class="outline-tag">MODELO EXPERIMENTAL</span></section>
+    <footer><span>AgroSoyYield <span class="muted">/</span> Cultivar con perspectiva.</span><span>Hecho para el campo argentino · v0.1</span></footer>
+  </main>
+</body>
+</html>
