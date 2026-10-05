@@ -53,6 +53,8 @@ Si falla Open-Meteo o falta un día del período transcurrido, no se emite un n�
 
 Ver [docs/MODEL.md](docs/MODEL.md) para ecuaciones, supuestos, límites y plan de validación.
 
+La [estrategia del próximo modelo](docs/ESTRATEGIA_MODELO.md) desarrolla cómo aprender de campañas del productor, incorporar Sentinel-2 y actualizar el rendimiento con cada imagen utilizable, junto con el clima semanal. Es un diseño pendiente de implementación y validación.
+
 - Retiro métrico de 20 m con Shapely y proyección UTM local del hemisferio sur. Es una ayuda de delimitación, no una mensura. La validación territorial usa un rectángulo aproximado de Argentina, no una frontera administrativa: el productor debe verificar la ubicación.
 - Clima del centroide del lote, no un promedio espacial ni datos a 20 m. El retiro afecta la superficie de evaluación; no mejora la resolución meteorológica.
 - Archivo histórico modelado/reanálisis, últimos días modelados y pronóstico de hasta 14 días de Open-Meteo. Para el resto del ciclo, cinco campañas climáticas pasadas como escenarios; no se presenta un pronóstico estacional como si fuera conocido.
