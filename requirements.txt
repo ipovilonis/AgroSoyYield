@@ -4,3 +4,5 @@ httpx>=0.28,<1
 shapely>=2.0,<3
 pyproj>=3.6,<4
 pytest>=8,<10
+rasterio>=1.4,<2
+scikit-learn>=1.6,<2

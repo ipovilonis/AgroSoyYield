@@ -1,5 +1,7 @@
 # Modelo experimental v0.1
 
+Este documento describe el estimador de referencia conservado en v0.2. El [modelo aprendido y su integración satelital](MODELO_APRENDIDO.md) explican el entrenamiento local, sus requisitos y las condiciones en que se usa esta referencia.
+
 ## Qué estima
 
 Rendimiento medio orientativo de soja en t/ha para el área interior a 20 m del alambrado. La producción se calcula como rendimiento × hectáreas interiores; no se extrapola al borde excluido. El modelo usa el centroide del alambrado para obtener clima y supone uniformidad del interior. No es rendimiento potencial sin limitaciones ni una predicción entrenada.

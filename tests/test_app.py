@@ -107,6 +107,8 @@ def client(tmp_path,monkeypatch):
     monkeypatch.setattr(main,'DATA',tmp_path)
     monkeypatch.setattr(main,'DB',tmp_path/'test.sqlite')
     monkeypatch.setenv('AGROSOY_DISABLE_SCHEDULER','1')
+    monkeypatch.setenv('AGROSOY_DISABLE_WORKER','1')
+    monkeypatch.setenv('AGROSOY_DISABLE_SATELLITE','1')
     monkeypatch.setattr(main,'WeatherClient',lambda path:FakeWeather())
     with TestClient(main.app) as client:
         yield client
@@ -149,7 +151,7 @@ def test_cross_origin_write_rejected(client):
 def test_startup_recovers_due_updates(client,monkeypatch):
     field_id=client.post('/api/fields',json=payload()).json()['id']
     calls=[]
-    monkeypatch.setattr(main,'refresh',lambda identifier:calls.append(identifier))
+    monkeypatch.setattr(main,'enqueue',lambda identifier,cause:calls.append(identifier))
     main.refresh_due()
     assert calls==[field_id]
 
@@ -158,6 +160,6 @@ def test_scheduler_respects_recent_prediction(client,monkeypatch):
     field_id=client.post('/api/fields',json=payload()).json()['id']
     client.post(f'/api/fields/{field_id}/refresh')
     calls=[]
-    monkeypatch.setattr(main,'refresh',lambda identifier:calls.append(identifier))
+    monkeypatch.setattr(main,'enqueue',lambda identifier,cause:calls.append(identifier))
     main.refresh_due()
     assert calls==[]

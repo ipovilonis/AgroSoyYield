@@ -2,6 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager, contextmanager
 from datetime import date, datetime, timedelta, timezone
 import json
+import hashlib
 import logging
 import os
 from pathlib import Path
@@ -15,7 +16,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 from .domain import FieldInput, field_geometry
 from .weather import WeatherClient, WeatherError
-from .model import predict
+from .engine import predict
+from .satellite import SatelliteClient, SatelliteError
 from .clock import argentina_today
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -50,7 +52,25 @@ def init_db():
           as_of TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL,
           UNIQUE(field_id, as_of)
         );
+        CREATE TABLE IF NOT EXISTS prediction_events (
+          id INTEGER PRIMARY KEY, field_id TEXT NOT NULL, signature TEXT NOT NULL,
+          payload TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(field_id,signature)
+        );
+        CREATE TABLE IF NOT EXISTS analysis_jobs (
+          id TEXT PRIMARY KEY, field_id TEXT NOT NULL, cause TEXT NOT NULL,
+          status TEXT NOT NULL, created_at TEXT NOT NULL, finished_at TEXT, error TEXT
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS active_analysis_job ON analysis_jobs(field_id)
+          WHERE status IN ('queued','running');
+        CREATE TABLE IF NOT EXISTS satellite_checks (
+          field_id TEXT PRIMARY KEY, checked_at TEXT NOT NULL, report TEXT NOT NULL
+        );
         ''')
+        # Keep the legacy table intact and migrate each old result once.
+        for row in db.execute('SELECT * FROM predictions').fetchall():
+            db.execute('INSERT OR IGNORE INTO prediction_events(field_id,signature,payload,created_at) VALUES(?,?,?,?)',
+                       (row['field_id'],f'legacy-{row["id"]}',row['payload'],row['created_at']))
+        db.execute("UPDATE analysis_jobs SET status='queued' WHERE status='running'")
 
 
 def get_field(field_id):
@@ -63,32 +83,81 @@ def get_field(field_id):
 
 def serialize(row):
     with connect() as db:
-        predictions = db.execute('SELECT payload FROM predictions WHERE field_id=? ORDER BY as_of', (row['id'],)).fetchall()
+        predictions = db.execute('SELECT payload FROM prediction_events WHERE field_id=? ORDER BY created_at,id', (row['id'],)).fetchall()
+        check=db.execute('SELECT checked_at,report FROM satellite_checks WHERE field_id=?',(row['id'],)).fetchone()
+        job=db.execute('SELECT * FROM analysis_jobs WHERE field_id=? ORDER BY created_at DESC LIMIT 1',(row['id'],)).fetchone()
     snapshots = [json.loads(p['payload']) for p in predictions]
     return dict(id=row['id'], **json.loads(row['payload']), spatial=json.loads(row['geometry']),
                 predictions=snapshots, latest=snapshots[-1] if snapshots else None,
-                error=row['error'], last_attempt=row['last_attempt'])
+                error=row['error'], last_attempt=row['last_attempt'],
+                satellite_check=json.loads(check['report']) if check else None,
+                analysis_job=dict(job) if job else None)
 
 
-def refresh(field_id):
+def satellite_client():
+    return None if os.getenv('AGROSOY_DISABLE_SATELLITE')=='1' else SatelliteClient(DATA/'satellite')
+
+
+def refresh(field_id,cause='manual'):
     if not UPDATE_LOCK.acquire(blocking=False):
         raise HTTPException(409, 'Hay una actualización en curso. Reintentá en unos minutos.')
     try:
         row = get_field(field_id)
         now = datetime.now(timezone.utc).isoformat()
         try:
-            result = predict(FieldInput.model_validate_json(row['payload']), json.loads(row['geometry']), WeatherClient(DATA / 'weather'))
+            result = predict(FieldInput.model_validate_json(row['payload']), json.loads(row['geometry']),
+                             WeatherClient(DATA / 'weather'), satellite=satellite_client(),model_dir=DATA/'models'/field_id)
         except (WeatherError, ValueError) as exc:
             with connect() as db:
                 db.execute('UPDATE fields SET last_attempt=?,error=? WHERE id=?', (now, str(exc), field_id))
             raise HTTPException(503, str(exc)) from exc
         with connect() as db:
-            db.execute('INSERT INTO predictions(field_id,as_of,payload,created_at) VALUES(?,?,?,?) ON CONFLICT(field_id,as_of) DO UPDATE SET payload=excluded.payload,created_at=excluded.created_at',
-                       (field_id, result['as_of'], json.dumps(result), now))
+            signature=hashlib.sha256(json.dumps({k:result.get(k) for k in
+                ['as_of','satellite_key','weather_snapshots','trained_model_id','model_version','prediction_mode','yield_t_ha','low_t_ha','high_t_ha']},sort_keys=True).encode()).hexdigest()
+            result['update_cause']=cause
+            db.execute('INSERT OR IGNORE INTO prediction_events(field_id,signature,payload,created_at) VALUES(?,?,?,?)',
+                       (field_id, signature, json.dumps(result,allow_nan=False), now))
             db.execute('UPDATE fields SET last_attempt=?,error=NULL WHERE id=?', (now, field_id))
         return serialize(get_field(field_id))
     finally:
         UPDATE_LOCK.release()
+
+
+def enqueue(field_id,cause='manual'):
+    get_field(field_id)
+    with connect() as db:
+        existing=db.execute("SELECT * FROM analysis_jobs WHERE field_id=? AND status IN ('queued','running')",(field_id,)).fetchone()
+        if existing:
+            return dict(existing)
+        job_id=str(uuid.uuid4())
+        try:
+            db.execute('INSERT INTO analysis_jobs(id,field_id,cause,status,created_at) VALUES(?,?,?,?,?)',
+                       (job_id,field_id,cause,'queued',datetime.now(timezone.utc).isoformat()))
+        except sqlite3.IntegrityError:
+            return dict(db.execute("SELECT * FROM analysis_jobs WHERE field_id=? AND status IN ('queued','running')",(field_id,)).fetchone())
+        return dict(db.execute('SELECT * FROM analysis_jobs WHERE id=?',(job_id,)).fetchone())
+
+
+def run_next_job():
+    with connect() as db:
+        job=db.execute("SELECT * FROM analysis_jobs WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
+        if not job:
+            return False
+        changed=db.execute("UPDATE analysis_jobs SET status='running' WHERE id=? AND status='queued'",(job['id'],)).rowcount
+        if not changed:
+            return False
+    error=None
+    try:
+        refresh(job['field_id'],cause=job['cause'])
+    except HTTPException as exc:
+        error=str(exc.detail)
+    except Exception:
+        log.exception('Falló el trabajo de análisis %s',job['id'])
+        error='No se pudo completar el análisis. Se conserva la última estimación.'
+    with connect() as db:
+        db.execute('UPDATE analysis_jobs SET status=?,finished_at=?,error=? WHERE id=?',
+                   ('failed' if error else 'completed',datetime.now(timezone.utc).isoformat(),error,job['id']))
+    return True
 
 
 def refresh_due():
@@ -104,36 +173,84 @@ def refresh_due():
         if row['last_attempt'] and datetime.fromisoformat(row['last_attempt']) > datetime.now(timezone.utc) - timedelta(hours=6):
             continue
         try:
-            refresh(row['id'])
+            enqueue(row['id'],'weather')
         except HTTPException:
             log.warning('Actualización pendiente para el lote %s', row['id'])
         except Exception:
             log.exception('Error inesperado durante actualización semanal')
 
 
+def check_satellite_due():
+    satellite=satellite_client()
+    if satellite is None:
+        return
+    with connect() as db:
+        rows=db.execute('SELECT * FROM fields').fetchall()
+    now=datetime.now(timezone.utc)
+    for row in rows:
+        field=FieldInput.model_validate_json(row['payload'])
+        today=argentina_today()
+        end=min(today,field.sowing_date+timedelta(days=field.cycle_days-1))
+        if field.sowing_date>today:
+            continue
+        stored=serialize(row)
+        if stored['latest'] and stored['latest'].get('next_update') is None:
+            continue
+        with connect() as db:
+            last=db.execute('SELECT checked_at FROM satellite_checks WHERE field_id=?',(row['id'],)).fetchone()
+        if last and datetime.fromisoformat(last['checked_at'])>now-timedelta(hours=6):
+            continue
+        try:
+            report=satellite.series(json.loads(row['geometry'])['interior'],json.loads(row['geometry'])['crs'],
+                                    max(field.sowing_date,end-timedelta(days=29)),end)
+        except SatelliteError as exc:
+            report={'observations':[],'rejected':[],'error':str(exc)}
+        report['checked_at']=now.isoformat()
+        with connect() as db:
+            db.execute('INSERT INTO satellite_checks(field_id,checked_at,report) VALUES(?,?,?) ON CONFLICT(field_id) DO UPDATE SET checked_at=excluded.checked_at,report=excluded.report',
+                       (row['id'],now.isoformat(),json.dumps(report)))
+        latest=max(report['observations'],key=lambda o:(o['date'],o['scene_key']),default=None)
+        if latest and (not stored['latest'] or latest['scene_key']!=stored['latest'].get('satellite_key')):
+            enqueue(row['id'],'satellite')
+
+
 async def scheduler():
     while True:
         try:
             await asyncio.to_thread(refresh_due)
+            await asyncio.to_thread(check_satellite_due)
         except Exception:
             log.exception('No se pudo revisar la agenda de actualizaciones; se reintentará en una hora')
         await asyncio.sleep(3600)
+
+
+async def job_worker():
+    while True:
+        try:
+            worked=await asyncio.to_thread(run_next_job)
+        except Exception:
+            log.exception('No se pudo ejecutar la cola de análisis; se reintentará')
+            worked=False
+        await asyncio.sleep(1 if worked else 3)
 
 
 @asynccontextmanager
 async def lifespan(app):
     init_db()
     task = asyncio.create_task(scheduler()) if os.getenv('AGROSOY_DISABLE_SCHEDULER') != '1' else None
+    worker=asyncio.create_task(job_worker()) if os.getenv('AGROSOY_DISABLE_WORKER')!='1' else None
     yield
-    if task:
-        task.cancel()
+    for running in (task,worker):
+        if running is None:
+            continue
+        running.cancel()
         try:
-            await task
+            await running
         except asyncio.CancelledError:
             pass
 
 
-app = FastAPI(title='AgroSoyYield', version='0.1.0', lifespan=lifespan)
+app = FastAPI(title='AgroSoyYield', version='0.2.0', lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=['localhost', '127.0.0.1', '[::1]', 'testserver'])
 
 
@@ -191,6 +308,42 @@ def create_field(field: FieldInput):
 @app.post('/api/fields/{field_id}/refresh')
 def update(field_id: str):
     return refresh(field_id)
+
+
+@app.post('/api/fields/{field_id}/analyze',status_code=202)
+def analyze(field_id:str):
+    return enqueue(field_id)
+
+
+@app.get('/api/jobs/{job_id}')
+def job_status(job_id:str):
+    with connect() as db:
+        job=db.execute('SELECT * FROM analysis_jobs WHERE id=?',(job_id,)).fetchone()
+    if job is None:
+        raise HTTPException(404,'No se encontró el análisis.')
+    return dict(job)
+
+
+@app.put('/api/fields/{field_id}/history')
+def replace_history(field_id:str, body:dict):
+    """Explicit user edits update input history; existing prediction events remain intact."""
+    row=get_field(field_id)
+    payload=json.loads(row['payload'])
+    payload['history']=body.get('history',payload['history'])
+    payload['history_same_geometry']=body.get('history_same_geometry',payload.get('history_same_geometry',False))
+    try:
+        validated=FieldInput.model_validate(payload)
+        for crop in validated.history:
+            if crop.geometry:
+                field_geometry(crop.geometry)
+    except ValueError as exc:
+        raise HTTPException(422,str(exc)) from exc
+    with connect() as db:
+        active=db.execute("SELECT id FROM analysis_jobs WHERE field_id=? AND status IN ('queued','running')",(field_id,)).fetchone()
+        if active:
+            raise HTTPException(409,'Esperá a que termine el análisis antes de editar los antecedentes.')
+        db.execute('UPDATE fields SET payload=? WHERE id=?',(validated.model_dump_json(),field_id))
+    return serialize(get_field(field_id))
 
 
 @app.get('/api/fields/{field_id}/export')

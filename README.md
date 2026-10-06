@@ -2,7 +2,7 @@
 
 Aplicación web en español para delimitar un lote de soja en Argentina y seguir una **estimación experimental del rendimiento medio** durante la campaña. El productor dibuja el alambrado o importa un GeoJSON; la app excluye una franja interior de **20 metros**, registra la historia agrícola y conserva los cálculos sucesivos.
 
-> Versión funcional inicial, no un predictor agronómico validado. No hay un modelo entrenado con rendimientos de Argentina ni datos satelitales. La cifra mostrada es un escenario orientativo basado en antecedentes y un balance hídrico simplificado. Se necesita validación independiente antes de utilizarla para decisiones productivas o comerciales.
+> Versión 0.2: modelo local de regresión bayesiana que aprende de cosechas declaradas, reconstruye el clima y extrae señales reales de Sentinel-2. Requiere al menos cinco campañas de soja utilizables y 21 días de desarrollo. Cuando faltan datos o el modelo no supera la media histórica en la evaluación temporal, muestra una referencia experimental explícita. La implementación está probada; la precisión agronómica todavía necesita validación prospectiva con cosechas reales.
 
 ## Ejecutar
 
@@ -39,34 +39,38 @@ La aplicación queda disponible solo en el equipo local, en el puerto 8000. El v
 2. Dibujar los vértices del alambrado y cerrar el polígono, o importar un GeoJSON `Polygon`, `Feature` o `FeatureCollection` con un único lote. Orden de coordenadas: longitud, latitud; WGS84.
 3. Revisar el área total, la franja de borde y la superficie interior. Se rechazan cruces, huecos y lotes sin al menos 0,01 ha interiores. Una geometría cóncava puede producir varios sectores interiores.
 4. Ingresar nombre, siembra y duración estimada (100–200 días). La campaña deriva de la fecha de siembra, con corte en julio. Se aceptan siembras hasta un año antes/después de hoy.
-5. Agregar cultivos anteriores con fechas y rendimiento en **t/ha** (1 t/ha = 10 qq/ha). Solo soja interviene en la referencia de rendimiento; los demás antecedentes quedan registrados, sin asignarles un efecto causal artificial.
+5. Agregar cultivos anteriores con fechas y rendimiento en **t/ha** (1 t/ha = 10 qq/ha). Para entrenar, cargar al menos cinco campañas de soja y confirmar que corresponden al contorno actual. Si cambió el contorno, la API acepta un polígono por antecedente. Los otros cultivos se registran, sin atribuirles artificialmente rendimiento de soja.
 6. Revisar agua útil del perfil y porcentaje a la siembra. Los valores predeterminados son **supuestos editables**, no mediciones.
-7. Guardar y estimar. Los cálculos permanecen en SQLite y se pueden exportar como JSON. Para otro escenario o corregir entradas, crear un nuevo registro de lote; las entradas de una campaña guardada son inmutables en esta versión.
+7. Guardar y estimar. El análisis continúa en el servidor; la pantalla informa si utiliza el modelo aprendido o la referencia y muestra la fecha/calidad satelital. Los cálculos se conservan en SQLite y pueden exportarse como JSON. En un lote guardado, abrir **Agregar antecedentes y entrenar** para incorporar cosechas y recalcular. Para cambiar la geometría o los supuestos de la campaña actual, crear otro registro.
 
-## Actualizaciones semanales
+## Actualizaciones con imágenes y clima
 
-El servidor revisa cada hora los lotes y vuelve a calcular cuando la última estimación tiene siete días. Recupera pendientes al iniciarse y reintenta fallas cada seis horas. Debe permanecer encendido para actualizar con la app cerrada; no hay un servicio en la nube activado por crear el repositorio. El botón **Actualizar ahora** permite recalcular manualmente. Se conserva un resultado por día, con versión del modelo y fuentes; una repetición en la misma fecha reemplaza ese resultado. Al terminar el ciclo estimado se cierra el seguimiento automático. Las actualizaciones perdidas durante una interrupción no se inventan retrospectivamente.
+El servidor revisa cada hora la agenda y consulta Sentinel-2 por lote cada seis horas. Una nueva imagen utilizable, o un reprocesamiento del producto, genera un análisis sin esperar siete días. Las nubes pueden impedir observaciones útiles; no se promete una imagen en una fecha fija. El clima se consulta al recalcular y, como mínimo, cuando el último cálculo cumple siete días. El botón **Analizar clima y satélite** permite iniciar un análisis manual.
 
-Si falla Open-Meteo o falta un día del período transcurrido, no se emite un número nuevo: se conserva el anterior y se informa el error. La primera consulta puede demorar uno o dos minutos; las campañas históricas completas se cachean en disco.
+Los trabajos quedan registrados y se retoman después de un reinicio. Cada cálculo con nuevas fuentes se conserva como un evento, incluso si hay varios el mismo día; una repetición idéntica no duplica el resultado. La pantalla recupera análisis en curso y consulta resultados nuevos cada 30 segundos cuando no se están editando antecedentes. El servidor debe permanecer encendido; crear el repositorio no activa un servicio en la nube. Al terminar el ciclo estimado se cierra el seguimiento automático y no se inventan actualizaciones retrospectivas.
+
+Si falta clima actual, se conserva el cálculo anterior y se informa el error. Si falta satélite, se utiliza la rama climática o la referencia y se explica la limitación. Reconstruir varias campañas puede demorar varios minutos; el clima histórico y los recortes satelitales se guardan en disco.
 
 ## Metodología y límites
 
-Ver [docs/MODEL.md](docs/MODEL.md) para ecuaciones, supuestos, límites y plan de validación.
+Ver [modelo aprendido implementado](docs/MODELO_APRENDIDO.md) para entrenamiento, variables, filtros, evaluación y funcionamiento. [docs/MODEL.md](docs/MODEL.md) describe las ecuaciones de la referencia climática.
 
-La [estrategia del próximo modelo](docs/ESTRATEGIA_MODELO.md) desarrolla cómo aprender de campañas del productor, incorporar Sentinel-2 y actualizar el rendimiento con cada imagen utilizable, junto con el clima semanal. Es un diseño pendiente de implementación y validación.
+La [estrategia de desarrollo](docs/ESTRATEGIA_MODELO.md) conserva el diseño regional de largo plazo. La primera versión local ya está implementada; la base regional, el modelo jerárquico y la validación prospectiva siguen pendientes.
 
 - Retiro métrico de 20 m con Shapely y proyección UTM local del hemisferio sur. Es una ayuda de delimitación, no una mensura. La validación territorial usa un rectángulo aproximado de Argentina, no una frontera administrativa: el productor debe verificar la ubicación.
 - Clima del centroide del lote, no un promedio espacial ni datos a 20 m. El retiro afecta la superficie de evaluación; no mejora la resolución meteorológica.
 - Archivo histórico modelado/reanálisis, últimos días modelados y pronóstico de hasta 14 días de Open-Meteo. Para el resto del ciclo, cinco campañas climáticas pasadas como escenarios; no se presenta un pronóstico estacional como si fuera conocido.
 - Referencia: media de cosechas de soja cargadas o rendimiento de referencia ingresado. No se atribuye a maíz/trigo un rendimiento de soja.
+- Aprendizaje local: relación entre el rendimiento declarado, un indicador hídrico hasta la fecha de corte y EVI2 cuando hay imágenes compatibles en cinco campañas. NDVI, NDRE y NDMI también se calculan y muestran; no se agregan más predictores con tan pocas etiquetas. La evaluación respeta el orden temporal y compara con la media histórica.
+- Sentinel-2 L2A de Earth Search: recortes de bandas reales a 20 m, máscara de nubes/sombras con SCL, mínimo 80% de cobertura válida y 50 píxeles. Se protege el soporte de los píxeles dentro de la franja interior y se aplica la corrección radiométrica una sola vez. El mapa Esri es una referencia visual y no la imagen utilizada por el modelo.
 - Balance hídrico y calor heurísticos. Intervalo de escenarios con un margen estructural, **sin cobertura estadística declarada**. No se garantiza que el rango se estreche con el tiempo.
 - No incorpora cultivar, fotoperíodo, grupo de madurez, radiación, nutrientes, riego, plagas, malezas, granizo, heladas ni anegamiento. La etapa es una aproximación por calendario.
 
 ## Datos, privacidad y servicios
 
-`data/agrosoy.sqlite` almacena geometrías, fechas, rendimientos y estimaciones. `data/weather/` cachea clima histórico. Ambos se excluyen de Git. Hacer copias de la carpeta de datos con el servidor detenido o mediante la API de backup de SQLite.
+`data/agrosoy.sqlite` almacena lotes, resultados, consultas y trabajos. `data/weather/` conserva clima y respuestas originales; `data/satellite/` guarda estadísticas por escena/contorno; `data/models/` conserva modelos y etiquetas en JSON. Toda la carpeta se excluye de Git. Hacer copias con el servidor detenido o mediante la API de backup de SQLite. La migración conserva los resultados anteriores.
 
-Se transmite a Open-Meteo el centroide redondeado a cinco decimales y las fechas para solicitar clima; no se envían nombres ni rendimientos. Esri/OpenStreetMap reciben solicitudes de teselas para el área visible. Google Fonts sirve las tipografías y puede recibir la IP del visitante. Las dependencias Leaflet están incluidas localmente con su licencia.
+Se transmite a Open-Meteo el centroide redondeado a cinco decimales y las fechas. Earth Search recibe el polígono interior y fechas; el almacenamiento público Sentinel-2 recibe solicitudes de recortes de sus bandas. No se envían nombres ni rendimientos a estos servicios y no se mezclan productores. Esri/OpenStreetMap reciben solicitudes de teselas para el área visible. Google Fonts sirve las tipografías y puede recibir la IP del visitante. Leaflet está incluido localmente con su licencia.
 
 La API gratuita Open-Meteo es para uso no comercial bajo sus [condiciones](https://open-meteo.com/en/terms). Para uso comercial contratar su servicio y configurar `OPEN_METEO_API_KEY`; el adaptador cambia a los endpoints de clientes. No se contrató ningún servicio pago. Datos meteorológicos atribuidos a [Open-Meteo](https://open-meteo.com/) bajo CC BY 4.0. Los mapas conservan atribución en pantalla.
 
@@ -76,6 +80,8 @@ Variables opcionales:
 | --- | --- |
 | `AGROSOY_DATA_DIR` | Carpeta de datos persistentes; por defecto `data/` |
 | `AGROSOY_DISABLE_SCHEDULER=1` | Desactiva el planificador para pruebas |
+| `AGROSOY_DISABLE_WORKER=1` | Desactiva el ejecutor de trabajos para pruebas |
+| `AGROSOY_DISABLE_SATELLITE=1` | Desactiva Sentinel-2 y mantiene la rama climática |
 | `OPEN_METEO_API_KEY` | Clave comercial, solo del lado del servidor |
 
 No guardar claves en el repositorio.
@@ -86,7 +92,7 @@ No guardar claves en el repositorio.
 python -m pytest -q
 ```
 
-Pruebas de retiro métrico, geometrías inválidas/angostas/cóncavas, fechas, preservación de pérdidas de cosecha, respuesta ante sequía, ausencia de datos, persistencia, idempotencia diaria y planificación semanal. Las pruebas son determinísticas y no consumen la API. La integración meteorológica real se verifica por separado; la validación del software **no demuestra precisión agronómica**.
+Pruebas de geometría, pérdidas de cosecha, clima faltante, aprendizaje con etiquetas sintéticas exclusivamente de prueba, separación temporal, radiometría, nubes, trabajos persistentes, migración y eventos satelitales sin esperar una semana. Las pruebas automáticas no consumen las APIs. Las integraciones con fuentes reales se verifican por separado; verificar el software **no demuestra precisión agronómica**.
 
 Documentación de API en `/docs`; salud en `/api/health`. La interfaz usa JavaScript simple y Leaflet 1.9.4, el backend FastAPI, y SQLite como almacenamiento.
 
@@ -95,4 +101,7 @@ Documentación de API en `/docs`; salud en `/api/health`. La interfaz usa JavaSc
 - [Open-Meteo Historical Weather API](https://open-meteo.com/en/docs/historical-weather-api)
 - [Open-Meteo Forecast API](https://open-meteo.com/en/docs)
 - [Shapely buffer](https://shapely.readthedocs.io/en/stable/reference/shapely.buffer.html)
+- [Earth Search / Sentinel-2](https://github.com/Element84/earth-search)
+- [Rasterio: lectura por ventanas](https://rasterio.readthedocs.io/en/stable/topics/windowed-rw.html)
+- [Scikit-learn: BayesianRidge](https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.BayesianRidge.html)
 - [FAO 56: evapotranspiración de cultivos](https://www.fao.org/4/x0490e/x0490e00.htm), contexto general del método; los coeficientes de esta app no constituyen una calibración FAO/INTA.

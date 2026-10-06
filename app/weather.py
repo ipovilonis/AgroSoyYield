@@ -3,7 +3,7 @@ import json
 import hashlib
 import math
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import httpx
 from .clock import argentina_today
@@ -19,6 +19,21 @@ class WeatherClient:
     def __init__(self, cache: Path):
         self.cache = cache
         cache.mkdir(parents=True, exist_ok=True)
+        self.evidence = []
+
+    def snapshot(self, endpoint, params, payload, key):
+        identity=hashlib.sha256(json.dumps([endpoint,params,payload],sort_keys=True).encode()).hexdigest()
+        directory=self.cache/'snapshots'
+        directory.mkdir(exist_ok=True)
+        target=directory/f'{identity}.json'
+        if not target.exists():
+            document={'endpoint':endpoint,'params':params,'payload':payload,
+                      'first_retrieved_at':datetime.now(timezone.utc).isoformat()}
+            temporary=target.with_suffix('.tmp')
+            temporary.write_text(json.dumps(document),encoding='utf-8')
+            temporary.replace(target)
+        self.evidence.append(identity)
+        return payload
 
     def request(self, endpoint, params, cache_key=None):
         key = hashlib.sha256(json.dumps([endpoint, params], sort_keys=True).encode()).hexdigest()
@@ -27,10 +42,12 @@ class WeatherClient:
             try:
                 cached = json.loads(path.read_text(encoding='utf-8'))
                 if isinstance(cached, dict) and 'daily' in cached:
-                    return cached
+                    return self.snapshot(endpoint,params,cached,key)
             except (ValueError, OSError):
                 pass  # A damaged cache is recoverable from its original source.
         api_key = os.getenv('OPEN_METEO_API_KEY')
+        public_params=dict(params)
+        public_endpoint=endpoint
         if api_key:
             endpoint = endpoint.replace('https://archive-api.', 'https://customer-archive-api.').replace('https://api.', 'https://customer-api.')
             params = {**params, 'apikey': api_key}
@@ -47,7 +64,7 @@ class WeatherClient:
             temporary = path.with_suffix('.tmp')
             temporary.write_text(json.dumps(payload), encoding='utf-8')
             temporary.replace(path)
-        return payload
+        return self.snapshot(public_endpoint,public_params,payload,key)
 
     def daily(self, lat, lon, start: date, end: date, *, forecast=False):
         params = dict(latitude=round(lat, 5), longitude=round(lon, 5),

@@ -1,6 +1,6 @@
 # Estrategia para estimar rendimiento de soja con antecedentes, clima y satélites
 
-Fecha: 5 de octubre de 2026. Estado: diseño para la próxima versión; no implementado ni entrenado. La app actual conserva su modelo experimental de escenarios hídricos.
+Fecha: 5 de octubre de 2026. Diseño original, con una primera implementación local en v0.2: ver [modelo aprendido](MODELO_APRENDIDO.md). El modelo compartido regional y la validación prospectiva continúan pendientes; esta estrategia describe la evolución propuesta.
 
 ## 1. Resultado que debe producir el sistema
 
@@ -171,4 +171,4 @@ Dependencias principales: campañas con rendimiento real, límites históricos c
 
 Desarrollar un modelo compartido con ajuste de lote, usando series satelitales y clima truncadas al momento de cada predicción. Adoptar Sentinel-2 L2A y recalcular con cada adquisición útil. Mantener refresco climático semanal y una rama climática identificada para días sin observación. Validar antes de sustituir el modelo actual; conservarlo como referencia durante la comparación.
 
-Este documento define la estrategia. No existen todavía en AgroSoyYield el catálogo satelital, las etiquetas regionales, el extractor de índices, el modelo aprendido ni la agenda de actualización por imagen.
+La v0.2 incorpora catálogo satelital, extractor de índices, entrenamiento local de pocos predictores y actualización por imágenes mediante trabajos persistentes. Sigue pendiente reunir etiquetas regionales autorizadas, entrenar el modelo compartido, calibrar intervalos y validar prospectivamente. Las diferencias y límites de la primera implementación se documentan en `MODELO_APRENDIDO.md`.

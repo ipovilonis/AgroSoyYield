@@ -12,6 +12,7 @@ class PreviousCrop(BaseModel):
     sowing_date: date
     harvest_date: date
     yield_t_ha: float = Field(ge=0, le=25)
+    geometry: dict | None = None
 
     @model_validator(mode='after')
     def dates(self):
@@ -32,6 +33,7 @@ class FieldInput(BaseModel):
     soil_capacity_mm: float = Field(default=150, ge=50, le=300)
     initial_water_pct: float = Field(default=60, ge=0, le=100)
     history: list[PreviousCrop] = Field(default_factory=list, max_length=30)
+    history_same_geometry: bool = False
 
     @model_validator(mode='after')
     def history_valid(self):
