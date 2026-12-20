@@ -6,13 +6,17 @@ from other producers is silently pooled and no synthetic label enters training.
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
+import logging
 from pathlib import Path
+from .apsim import ApsimError
 from .clock import argentina_today
 from .domain import field_geometry
 from .learned import train_and_predict, MIN_SEASONS, LEARNER_VERSION
 from .model import predict as predict_reference
 from .satellite import SatelliteError
 from .weather import WeatherError
+
+log = logging.getLogger('agrosoy.engine')
 
 
 def past_weather(client,geometry,start,end,today):
@@ -61,8 +65,43 @@ def latest_usable(report,end):
     return latest if latest and (end-date.fromisoformat(latest['date'])).days<=14 else None
 
 
-def predict(field,geometry,weather,today=None,*,satellite=None,model_dir:Path|None=None):
+def predict(field,geometry,weather,today=None,*,satellite=None,model_dir:Path|None=None,apsim=None):
     today=today or argentina_today()
+    apsim_error=None
+    if apsim is not None and getattr(apsim,'available',False) and hasattr(weather,'build_season_weather'):
+        sim_end=field.sowing_date+timedelta(days=max(field.cycle_days+30,210))
+        try:
+            bundle=weather.build_season_weather(geometry['latitude'],geometry['longitude'],field.sowing_date,sim_end,today=today)
+            result=apsim.run_ensemble(field,geometry,bundle,today)
+            result.update(
+                calculated_at=datetime.now(timezone.utc).isoformat(),
+                prediction_mode='apsim_nasa_power',
+                weather_source='NASA POWER API',
+                trained=False,
+                model_status=(
+                    f'Simulación biofísica en tiempo real con APSIM Next Generation ({apsim.version or "local"}) '
+                    'y clima diario de NASA POWER API.'
+                ),
+                training={'required_seasons':MIN_SEASONS,'used_seasons':0,'skipped':[]},
+                interval_calibrated=False,
+                weather_snapshots=list(getattr(weather,'evidence',[])),
+            )
+            elapsed=min(field.cycle_days,max(0,(today-field.sowing_date).days))
+            if elapsed<=0:
+                result['satellite']={'observations':[],'rejected':[],'error':None,'latest':None}
+                result['latest_satellite_date']=None
+                result['satellite_key']=None
+            else:
+                observation_end=min(today,field.sowing_date+timedelta(days=field.cycle_days-1))
+                report=observe(satellite,geometry,field.sowing_date,observation_end)
+                report['latest']=max(report['observations'],key=lambda o:(o['date'],o['scene_key']),default=None)
+                result['satellite']=report
+                result['latest_satellite_date']=report['latest']['date'] if report['latest'] else None
+                result['satellite_key']=report['latest']['scene_key'] if report['latest'] else None
+            return result
+        except (ApsimError,WeatherError) as exc:
+            apsim_error=str(exc)
+            log.warning('APSIM/NASA POWER falló, usando respaldo experimental: %s',apsim_error)
     # First compute a reference so missing satellite data cannot erase the climate result.
     result=predict_reference(field,geometry,weather,today)
     result.update(calculated_at=datetime.now(timezone.utc).isoformat(),
@@ -70,6 +109,9 @@ def predict(field,geometry,weather,today=None,*,satellite=None,model_dir:Path|No
                   model_status='Referencia experimental; pendiente de antecedentes utilizables.',
                   training={'required_seasons':MIN_SEASONS,'used_seasons':0,'skipped':[]},
                   interval_calibrated=False)
+    if apsim_error:
+        result['apsim_error']=apsim_error
+        result['model_status']=f'Respaldo experimental (APSIM no pudo completarse: {apsim_error})'
     result['weather_snapshots']=list(getattr(weather,'evidence',[]))
     elapsed=min(field.cycle_days,max(0,(today-field.sowing_date).days))
     end=field.sowing_date+timedelta(days=elapsed-1)

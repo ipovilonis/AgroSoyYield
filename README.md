@@ -2,7 +2,13 @@
 
 Aplicación web en español para delimitar un lote de soja en Argentina y seguir una **estimación experimental del rendimiento medio** durante la campaña. El productor dibuja el alambrado o importa un GeoJSON; la app excluye una franja interior de **20 metros**, registra la historia agrícola y conserva los cálculos sucesivos.
 
-> Versión 0.2: modelo local de regresión bayesiana que aprende de cosechas declaradas, reconstruye el clima y extrae señales reales de Sentinel-2. Requiere al menos cinco campañas de soja utilizables y 21 días de desarrollo. Cuando faltan datos o el modelo no supera la media histórica en la evaluación temporal, muestra una referencia experimental explícita. La implementación está probada; la precisión agronómica todavía necesita validación prospectiva con cosechas reales.
+> Versión 0.3: simulación biofísica en tiempo real con **APSIM Next Generation** (`Models.exe`) y clima diario de **NASA POWER API**, con puente de pronóstico reciente (Open-Meteo Forecast) y monitoreo de dosel **Sentinel-2**. Cuando APSIM no está disponible en el entorno, la app mantiene como respaldo el modelo local experimental (regresión bayesiana con ≥5 campañas o escenarios hídricos).
+
+## Capturas
+
+![Pantalla principal de AgroSoyYield: delimitación de lote y configuración de cultivo](docs/screenshots/agrosoy-home.png)
+
+![Resultados de simulación en tiempo real con APSIM Next Generation, NASA POWER API y Sentinel-2](docs/screenshots/agrosoy-results.png)
 
 ## Ejecutar
 
@@ -82,7 +88,10 @@ Variables opcionales:
 | `AGROSOY_DISABLE_SCHEDULER=1` | Desactiva el planificador para pruebas |
 | `AGROSOY_DISABLE_WORKER=1` | Desactiva el ejecutor de trabajos para pruebas |
 | `AGROSOY_DISABLE_SATELLITE=1` | Desactiva Sentinel-2 y mantiene la rama climática |
-| `OPEN_METEO_API_KEY` | Clave comercial, solo del lado del servidor |
+| `AGROSOY_DISABLE_APSIM=1` | Desactiva APSIM Next Generation y usa el respaldo local |
+| `APSIM_MODELS_PATH` | Ruta explícita al ejecutable `Models.exe` / `Models` de APSIM Next Generation |
+| `APSIM_TEMPLATE_PATH` | Ruta opcional al template `Soybean.apsimx` |
+| `OPEN_METEO_API_KEY` | Clave comercial opcional para el puente de pronóstico Open-Meteo |
 
 No guardar claves en el repositorio.
 
@@ -105,3 +114,7 @@ Documentación de API en `/docs`; salud en `/api/health`. La interfaz usa JavaSc
 - [Rasterio: lectura por ventanas](https://rasterio.readthedocs.io/en/stable/topics/windowed-rw.html)
 - [Scikit-learn: BayesianRidge](https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.BayesianRidge.html)
 - [FAO 56: evapotranspiración de cultivos](https://www.fao.org/4/x0490e/x0490e00.htm), contexto general del método; los coeficientes de esta app no constituyen una calibración FAO/INTA.
+
+## Licencia
+
+Distribuido bajo la licencia [MIT](LICENSE).

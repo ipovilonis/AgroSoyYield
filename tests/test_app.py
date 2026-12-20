@@ -109,6 +109,7 @@ def client(tmp_path,monkeypatch):
     monkeypatch.setenv('AGROSOY_DISABLE_SCHEDULER','1')
     monkeypatch.setenv('AGROSOY_DISABLE_WORKER','1')
     monkeypatch.setenv('AGROSOY_DISABLE_SATELLITE','1')
+    monkeypatch.setenv('AGROSOY_DISABLE_APSIM','1')
     monkeypatch.setattr(main,'WeatherClient',lambda path:FakeWeather())
     with TestClient(main.app) as client:
         yield client

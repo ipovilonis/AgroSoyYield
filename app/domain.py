@@ -32,6 +32,12 @@ class FieldInput(BaseModel):
     baseline_t_ha: float = Field(default=3, gt=0, le=10)
     soil_capacity_mm: float = Field(default=150, ge=50, le=300)
     initial_water_pct: float = Field(default=60, ge=0, le=100)
+    cultivar: Literal[
+        'Generic_MG3', 'Generic_MG4', 'Generic_MG5',
+        'Generic_MG6', 'Generic_MG7', 'Generic_MG8',
+    ] = 'Generic_MG4'
+    row_spacing_mm: float = Field(default=520, ge=175, le=1000)
+    plant_density: float = Field(default=35, ge=15, le=60)
     history: list[PreviousCrop] = Field(default_factory=list, max_length=30)
     history_same_geometry: bool = False
 

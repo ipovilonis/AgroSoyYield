@@ -49,13 +49,14 @@ function addHistory(target='history-rows',entry=null){
   if(entry){row.querySelector('.crop').value=entry.crop;row.querySelector('.past-sowing').value=entry.sowing_date;row.querySelector('.past-harvest').value=entry.harvest_date;row.querySelector('.past-yield').value=entry.yield_t_ha;row.originalGeometry=entry.geometry;}
 }
 function historyPayload(target){return [...$(target).querySelectorAll('.history-row')].map(row=>({crop:row.querySelector('.crop').value,sowing_date:row.querySelector('.past-sowing').value,harvest_date:row.querySelector('.past-harvest').value,yield_t_ha:Number(row.querySelector('.past-yield').value),geometry:row.originalGeometry||null}));}
-function getPayload(){return {name:$('name').value,geometry:currentGeometry,sowing_date:$('sowing').value,cycle_days:Number($('cycle').value),baseline_t_ha:Number($('baseline').value),soil_capacity_mm:Number($('capacity').value),initial_water_pct:Number($('water').value),history_same_geometry:$('same-geometry').checked,history:historyPayload('history-rows')};}
+function getPayload(){return {name:$('name').value,geometry:currentGeometry,sowing_date:$('sowing').value,cycle_days:Number($('cycle').value),cultivar:$('cultivar').value,row_spacing_mm:Number($('row-spacing').value),plant_density:Number($('density').value),baseline_t_ha:Number($('baseline').value),soil_capacity_mm:Number($('capacity').value),initial_water_pct:Number($('water').value),history_same_geometry:$('same-geometry').checked,history:historyPayload('history-rows')};}
 async function loadFields(){allFields=await api('/api/fields');$('field-select').innerHTML='<option value="">Mis lotes guardados</option>'+allFields.map(f=>`<option value="${f.id}">${escapeHtml(f.name)}</option>`).join('');if(selectedField)$('field-select').value=selectedField.id;}
 function newField(){selectedField=null;$('field-select').value='';$('field-form').reset();$('history-rows').replaceChildren();$('field-form').hidden=false;$('saved-info').hidden=true;$('results').hidden=true;$('welcome').hidden=false;$('notice').hidden=true;['draw','clear','geojson'].forEach(id=>$(id).disabled=false);$('geojson').parentElement.hidden=false;$('clear').click();$('new-field').classList.add('active');}
 function showField(field){
   selectedField=field;displayGeometry(field.spatial);setDrawing(false);['draw','clear','geojson'].forEach(id=>$(id).disabled=true);$('geojson').parentElement.hidden=true;$('new-field').classList.remove('active');
   $('field-form').hidden=true;$('saved-info').hidden=false;
-  $('saved-info').innerHTML=`<h3>${escapeHtml(field.name)}</h3><dl><dt>Fecha de siembra</dt><dd>${formattedDate(field.sowing_date)}</dd><dt>Duración de referencia</dt><dd>${field.cycle_days} días</dd><dt>Antecedentes registrados</dt><dd>${field.history.length} cultivos · ${field.history.filter(h=>h.crop==='soja').length} de soja</dd><dt>Supuestos de suelo</dt><dd>${field.soil_capacity_mm} mm de capacidad útil · ${field.initial_water_pct}% a la siembra</dd></dl><details class="history-editor"><summary>Agregar antecedentes y entrenar</summary><form id="history-form"><p class="help">Al menos 5 campañas de soja utilizables. Confirmá que representan este contorno; si cambió, hace falta el polígono histórico.</p><div id="saved-history-rows"></div><button id="add-saved-history" class="text-button" type="button">＋ Agregar cultivo</button><label class="checkbox-label"><input id="saved-same-geometry" type="checkbox" ${field.history_same_geometry?'checked':''}>Los antecedentes corresponden al mismo contorno.</label><button class="primary full" type="submit">Guardar antecedentes y analizar ↗</button></form></details>`;
+  const cultivarText=field.cultivar?field.cultivar.replace('Generic_MG','GM '):'GM IV';
+  $('saved-info').innerHTML=`<h3>${escapeHtml(field.name)}</h3><dl><dt>Fecha de siembra</dt><dd>${formattedDate(field.sowing_date)}</dd><dt>Duración de referencia</dt><dd>${field.cycle_days} días</dd><dt>Cultivar y manejo</dt><dd>${escapeHtml(cultivarText)} · ${field.plant_density||35} pl/m² · ${field.row_spacing_mm||520} mm</dd><dt>Antecedentes registrados</dt><dd>${field.history.length} cultivos · ${field.history.filter(h=>h.crop==='soja').length} de soja</dd><dt>Supuestos de suelo</dt><dd>${field.soil_capacity_mm} mm de capacidad útil · ${field.initial_water_pct}% a la siembra</dd></dl><details class="history-editor"><summary>Agregar antecedentes y entrenar</summary><form id="history-form"><p class="help">Al menos 5 campañas de soja utilizables. Confirmá que representan este contorno; si cambió, hace falta el polígono histórico.</p><div id="saved-history-rows"></div><button id="add-saved-history" class="text-button" type="button">＋ Agregar cultivo</button><label class="checkbox-label"><input id="saved-same-geometry" type="checkbox" ${field.history_same_geometry?'checked':''}>Los antecedentes corresponden al mismo contorno.</label><button class="primary full" type="submit">Guardar antecedentes y analizar ↗</button></form></details>`;
   field.history.forEach(h=>addHistory('saved-history-rows',h));$('add-saved-history').onclick=()=>addHistory('saved-history-rows');
   $('history-form').onsubmit=async event=>{event.preventDefault();if(busy)return;try{const stored=await api(`/api/fields/${field.id}/history`,{method:'PUT',body:JSON.stringify({history:historyPayload('saved-history-rows'),history_same_geometry:$('saved-same-geometry').checked})});showField(stored);await updateCurrent();}catch(e){notify(e.message,true);}};
   $('results').hidden=false;$('welcome').hidden=true;$('export').href=`/api/fields/${field.id}/export`;
@@ -65,19 +66,35 @@ function showField(field){
   if(!busy&&['queued','running'].includes(field.analysis_job?.status))trackJob(field.analysis_job,field.id);
   if(!field.latest)return;
   const p=field.latest;$('campaign-label').textContent=`CAMPAÑA ${p.campaign} · ${field.name.toUpperCase()}`;
-  const mode=p.prediction_mode==='learned_satellite'?'Modelo aprendido: clima + Sentinel-2':p.prediction_mode==='learned_weather'?'Modelo aprendido: clima':'Referencia experimental';
+  const isApsim=p.prediction_mode==='apsim_nasa_power';
+  const mode=isApsim?'APSIM Next Generation + NASA POWER API':(p.prediction_mode==='learned_satellite'?'Modelo aprendido: clima + Sentinel-2':(p.prediction_mode==='learned_weather'?'Modelo aprendido: clima':'Referencia experimental'));
   const validation=p.validation?.count?` Evaluación temporal: ${p.validation.count} campañas reservadas; MAE ${number(p.validation.mae_t_ha,2)} t/ha frente a ${number(p.validation.baseline_mae_t_ha,2)} t/ha de la media histórica.`:'';
-  $('model-summary').innerHTML=`<strong>${escapeHtml(mode)}</strong>${escapeHtml(p.model_status||p.warning)}${escapeHtml(validation)}${p.training?`<br>Campañas utilizadas: ${p.training.used_seasons} · Requeridas: ${p.training.required_seasons}.`:''}`;
+  const trainingNote=!isApsim&&p.training?`<br>Campañas utilizadas: ${p.training.used_seasons} · Requeridas: ${p.training.required_seasons}.`:'';
+  $('model-summary').classList.toggle('apsim-active',isApsim);
+  $('model-summary').innerHTML=`<strong>${escapeHtml(mode)}</strong>${escapeHtml(p.model_status||p.warning)}${escapeHtml(validation)}${trainingNote}`;
+  renderApsim(p);
   renderSatellite(p,field.satellite_check);
-  $('yield').textContent=number(p.yield_t_ha,2);$('yield-range').textContent=`Rango orientativo: ${number(p.low_t_ha,2)}–${number(p.high_t_ha,2)} t/ha`;
+  $('yield').textContent=number(p.yield_t_ha,2);$('yield-range').textContent=`Rango entre escenarios: ${number(p.low_t_ha,2)}–${number(p.high_t_ha,2)} t/ha`;
+  $('yield-source-note').textContent=isApsim?'Área interior · Simulación biofísica APSIM':'Área interior · modelo experimental';
+  $('rain-source-note').textContent=isApsim?'NASA POWER API + puente de pronóstico':'Clima modelado; no es un pluviómetro del lote';
   $('production').textContent=number(p.production_t)+' t';$('production-area').textContent=`Sobre ${number(field.spatial.usable_ha,2)} ha interiores`;
-  $('rain').textContent=p.past_days?number(p.rain_mm)+' mm':'—';$('progress').textContent=`${p.elapsed_days} / ${p.cycle_days} días`;$('stage').textContent=p.stage;$('progress-bar').style.width=100*p.elapsed_days/p.cycle_days+'%';
-  $('updated').textContent=`Clima hasta ${p.historical_through?formattedDate(p.historical_through):'antes de la siembra'} · Cálculo: ${p.calculated_at?new Date(p.calculated_at).toLocaleString('es-AR'):formattedDate(p.as_of)}`;
-  $('next-update').textContent=p.next_update?'Clima al menos semanal · revisión satelital cada 6 h con servidor activo':'Ciclo estimado finalizado · seguimiento automático cerrado';
+  $('rain').textContent=p.past_days?number(p.rain_mm)+' mm':'—';$('progress').textContent=`${p.elapsed_days} / ${p.cycle_days} días`;$('stage').textContent=p.stage;$('progress-bar').style.width=Math.min(100,100*p.elapsed_days/p.cycle_days)+'%';
+  const nasaDate=p.nasa_power_through?formattedDate(p.nasa_power_through):(p.historical_through?formattedDate(p.historical_through):'antes de la siembra');
+  const fcNote=p.forecast_through?` · Pronóstico hasta ${formattedDate(p.forecast_through)}`:'';
+  $('updated').textContent=`${isApsim?'NASA POWER':'Clima'} hasta ${nasaDate}${fcNote} · Cálculo: ${p.calculated_at?new Date(p.calculated_at).toLocaleString('es-AR'):formattedDate(p.as_of)}`;
+  $('next-update').textContent=p.next_update?'Actualización diaria con NASA POWER + revisión satelital cada 6 h':'Ciclo estimado finalizado · seguimiento automático cerrado';
   $('model-warning').textContent=p.warning;$('model-details').textContent=`Referencia: ${number(p.baseline_t_ha,2)} t/ha (${p.baseline_source}). Campañas climáticas usadas: ${p.analog_years.join(', ')}. Versión: ${p.model_version}.`;
   $('snapshot-rows').innerHTML=[...field.predictions].reverse().map(p=>`<tr><td>${p.calculated_at?new Date(p.calculated_at).toLocaleString('es-AR'):formattedDate(p.as_of)}<br><small>${escapeHtml(p.update_cause||'anterior')}</small></td><td><strong>${number(p.yield_t_ha,2)} t/ha</strong></td><td>${number(p.low_t_ha,2)}–${number(p.high_t_ha,2)} t/ha</td><td>${escapeHtml(p.stage)}</td></tr>`).join('');
   renderChart(field.predictions);
   if(p.next_update&&p.next_update<new Date().toLocaleDateString('en-CA',{timeZone:'America/Argentina/Buenos_Aires'}))notify('La estimación está pendiente de actualización. El servidor recupera los cálculos vencidos al iniciarse.',true);
+}
+function renderApsim(prediction){
+  const panel=$('apsim-panel');
+  if(!prediction.apsim){panel.hidden=true;return;}
+  const a=prediction.apsim;
+  const scenarios=(a.scenarios||[]).map(s=>`<div class="scenario-chip"><span>Campaña ${s.year}</span><strong>${number(s.yield_t_ha,2)} t/ha</strong><small>${s.harvest_date?formattedDate(s.harvest_date):'—'}</small></div>`).join('');
+  panel.hidden=false;
+  panel.innerHTML=`<h3>APSIM Next Generation · Estado biofísico en tiempo real</h3><div class="apsim-values"><div><span>Fenología actual</span><strong>${escapeHtml(prediction.stage)}</strong></div><div><span>LAI simulado</span><strong>${number(a.lai,2)}</strong></div><div><span>Biomasa actual</span><strong>${number(a.biomass_t_ha,2)} t/ha</strong></div><div><span>Radiación acum.</span><strong>${prediction.past_days?number(prediction.radn_mj_m2,0)+' MJ/m²':'—'}</strong></div><div><span>Cosecha simulada</span><strong>${a.simulated_harvest_date?formattedDate(a.simulated_harvest_date):'—'}</strong></div><div><span>Cultivar</span><strong>${escapeHtml(a.cultivar_label||a.cultivar)}</strong></div></div>${scenarios?`<p class="scenario-label">Escenarios climáticos análogos de NASA POWER (${a.plant_density} pl/m² · ${a.row_spacing_mm} mm):</p><div class="scenario-grid">${scenarios}</div>`:''}`;
 }
 function renderSatellite(prediction,check){
   const report=check?.checked_at&&prediction.calculated_at&&check.checked_at>prediction.calculated_at?check:prediction.satellite;
@@ -115,7 +132,22 @@ $('field-form').onsubmit=async event=>{
   try{const field=await api('/api/fields',{method:'POST',body:JSON.stringify(getPayload())});showField(field);await loadFields();setBusy(false);await updateCurrent();$('results').scrollIntoView({behavior:'smooth',block:'start'});}
   catch(e){notify(e.message,true);setBusy(false);}
 };
-try{initMap();loadFields().catch(e=>notify('No se pudieron recuperar los lotes: '+e.message,true));}catch(e){notify('No se pudo iniciar el mapa. Revisá que las dependencias estén instaladas.',true);}
+async function loadHealth(){
+  try{
+    const h=await api('/api/health');
+    const pill=$('engine-pill');
+    const tag=$('welcome-tag');
+    if(h.apsim?.available){
+      const label=`● APSIM ${h.apsim.version||'NG'} · NASA POWER activo`;
+      if(pill)pill.textContent=label;
+      if(tag)tag.textContent=`APSIM ${h.apsim.version||'NG'} + NASA POWER`;
+    }else{
+      if(pill)pill.textContent='● NASA POWER · modo respaldo';
+      if(tag)tag.textContent='MODO RESPALDO EXPERIMENTAL';
+    }
+  }catch{/* Ignore transient health check failures. */}
+}
+try{initMap();loadHealth();loadFields().catch(e=>notify('No se pudieron recuperar los lotes: '+e.message,true));}catch(e){notify('No se pudo iniciar el mapa. Revisá que las dependencias estén instaladas.',true);}
 // Show server-side satellite updates without interrupting an open history editor.
 setInterval(async()=>{
   if(busy||document.hidden||!selectedField||document.querySelector('.history-editor[open]'))return;

@@ -16,6 +16,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 from .domain import FieldInput, field_geometry
 from .weather import WeatherClient, WeatherError
+from .apsim import ApsimRunner, discover_apsim
 from .engine import predict
 from .satellite import SatelliteClient, SatelliteError
 from .clock import argentina_today
@@ -98,6 +99,13 @@ def satellite_client():
     return None if os.getenv('AGROSOY_DISABLE_SATELLITE')=='1' else SatelliteClient(DATA/'satellite')
 
 
+def apsim_runner():
+    if os.getenv('AGROSOY_DISABLE_APSIM')=='1':
+        return None
+    runner=ApsimRunner(DATA/'apsim_runs')
+    return runner if runner.available else None
+
+
 def refresh(field_id,cause='manual'):
     if not UPDATE_LOCK.acquire(blocking=False):
         raise HTTPException(409, 'Hay una actualización en curso. Reintentá en unos minutos.')
@@ -106,14 +114,15 @@ def refresh(field_id,cause='manual'):
         now = datetime.now(timezone.utc).isoformat()
         try:
             result = predict(FieldInput.model_validate_json(row['payload']), json.loads(row['geometry']),
-                             WeatherClient(DATA / 'weather'), satellite=satellite_client(),model_dir=DATA/'models'/field_id)
+                             WeatherClient(DATA / 'weather'), satellite=satellite_client(),
+                             model_dir=DATA/'models'/field_id, apsim=apsim_runner())
         except (WeatherError, ValueError) as exc:
             with connect() as db:
                 db.execute('UPDATE fields SET last_attempt=?,error=? WHERE id=?', (now, str(exc), field_id))
             raise HTTPException(503, str(exc)) from exc
         with connect() as db:
             signature=hashlib.sha256(json.dumps({k:result.get(k) for k in
-                ['as_of','satellite_key','weather_snapshots','trained_model_id','model_version','prediction_mode','yield_t_ha','low_t_ha','high_t_ha']},sort_keys=True).encode()).hexdigest()
+                ['as_of','satellite_key','nasa_power_through','weather_snapshots','trained_model_id','model_version','prediction_mode','yield_t_ha','low_t_ha','high_t_ha']},sort_keys=True).encode()).hexdigest()
             result['update_cause']=cause
             db.execute('INSERT OR IGNORE INTO prediction_events(field_id,signature,payload,created_at) VALUES(?,?,?,?)',
                        (field_id, signature, json.dumps(result,allow_nan=False), now))
@@ -272,7 +281,15 @@ async def local_security(request: Request, call_next):
 
 @app.get('/api/health')
 def health():
-    return {'status': 'ok', 'model': 'experimental', 'scheduler': os.getenv('AGROSOY_DISABLE_SCHEDULER') != '1'}
+    disabled=os.getenv('AGROSOY_DISABLE_APSIM')=='1'
+    info={'available':False,'version':None} if disabled else discover_apsim()
+    return {
+        'status': 'ok',
+        'model': 'apsim-ng+nasa-power' if info['available'] else 'experimental',
+        'weather_source': 'NASA POWER API',
+        'apsim': {'available': bool(info['available']), 'version': info['version']},
+        'scheduler': os.getenv('AGROSOY_DISABLE_SCHEDULER') != '1',
+    }
 
 
 @app.post('/api/geometry')
